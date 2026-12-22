@@ -79,7 +79,7 @@
           title="Toggle voice control">🎙️</button>
         <button id="apiSettings" class="icon-btn" aria-label="Set voice backend URL"
           title="Set voice backend URL">🔗</button>
-        <span class="mic-guide" role="status">Click the mic to calculate with voice</span>
+        <span class="mic-guide" role="status">Tap the mic and say a sum</span>
       </div>
     </header>
 
@@ -145,7 +145,7 @@
           </div>
 
           <div class="row">
-            <button class="btn wide" data-value="0" aria-label="Zero">0</button>
+            <button class="btn" data-value="0" aria-label="Zero">0</button>
             <button class="btn" data-value="." aria-label="Decimal">.</button>
             <button class="btn fn" data-action="CLOSE" aria-label="Close Parenthesis">)</button>
             <button class="btn eq" data-action="EQUALS" aria-label="Equals">=</button>
@@ -170,6 +170,7 @@
 
   <!-- Optional config override: define window.PROCALC_VOICE_API_BASE in config.js -->
   <script src="config.js"></script>
+  <script src="engine.js"></script>
   <script src="script.js" defer></script>
 </body>
 

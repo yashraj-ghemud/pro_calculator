@@ -7,32 +7,7 @@ const CONTRAST_KEY = "procalc:contrast";
 const HISTORY_KEY = "procalc:history";
 const MEMORY_KEY = "procalc:memory";
 
-// Simple Expression Evaluator with proper BODMAS
-function safeEvaluate(expression) {
-  try {
-    // Clean the expression
-    let expr = expression.replace(/[^0-9+\-*/.()%]/g, '');
-
-    // Handle percentage: convert X% to (X/100)
-    expr = expr.replace(/(\d+(?:\.\d+)?)%/g, '($1/100)');
-
-    // Prevent division by zero
-    if (expr.includes('/0')) {
-      throw new Error('Division by zero');
-    }
-
-    // Use Function constructor for safe evaluation
-    const result = new Function('return ' + expr)();
-
-    if (!isFinite(result)) {
-      throw new Error('Invalid result');
-    }
-
-    return parseFloat(result.toFixed(12));
-  } catch (e) {
-    throw new Error('Invalid expression');
-  }
-}
+const { evaluate: safeEvaluate, understand } = window.ProCalcEngine;
 
 function formatNumber(num) {
   if (Math.abs(num) > 1e12 || (Math.abs(num) < 1e-6 && num !== 0)) {
@@ -62,7 +37,8 @@ if (urlApi) {
     console.warn('Ignoring invalid api URL param:', urlApi);
   }
 }
-let VOICE_API_BASE = (window.PROCALC_VOICE_API_BASE || localStorage.getItem('PROCALC_VOICE_API_BASE') || "http://127.0.0.1:8000");
+// Empty means "no voice server": the browser's own speech recognition is used instead.
+let VOICE_API_BASE = window.PROCALC_VOICE_API_BASE || localStorage.getItem('PROCALC_VOICE_API_BASE') || '';
 
 let currentExpression = "";
 let memory = parseFloat(localStorage.getItem(MEMORY_KEY) || "0");
@@ -124,10 +100,6 @@ function updateDisplay() {
 
 function showError(msg) {
   if (resultEl) {
-<<<<<<< HEAD
-=======
-    console.log(`❌ Showing error with animation: ${msg}`);
->>>>>>> ec13129d4e584958e57dbba3715253f153457b0c
 
     // Add error shake animation to result
     resultEl.classList.remove('bounce-in', 'digit-cascade', 'typewriter', 'result-glow');
@@ -151,10 +123,6 @@ function showError(msg) {
       displayEl.style.boxShadow = '';
 
       updateDisplay();
-<<<<<<< HEAD
-=======
-      console.log('🧹 Cleaned up error animation');
->>>>>>> ec13129d4e584958e57dbba3715253f153457b0c
     }, 2000);
   }
 }
@@ -202,7 +170,7 @@ function deriveVoiceState(rawState) {
 
 function injectVoiceExpression(expression, confidence = 1) {
   if (!expression) return;
-  const sanitized = expression.replace(/[^0-9+\-*/().]/g, '');
+  const sanitized = expression.replace(/[^0-9+\-*/().%]/g, '');
   if (!sanitized) return;
 
   const now = Date.now();
@@ -287,6 +255,10 @@ const voiceControl = {
     }
 
     voiceUI.set('Connecting to microphone…', 'calibrating');
+    if (!VOICE_API_BASE) {
+      this._startBrowserVoice();
+      return;
+    }
 
     try {
       const response = await fetch(`${VOICE_API_BASE}/voice/start`, { method: 'POST' });
@@ -313,10 +285,16 @@ const voiceControl = {
       this.eventSource = null;
     }
 
-    try {
-      await fetch(`${VOICE_API_BASE}/voice/stop`, { method: 'POST' });
-    } catch (error) {
-      console.warn('Voice service stop warning', error);
+    if (this.recognition) {
+      const recognition = this.recognition;
+      this.recognition = null;
+      recognition.stop();
+    } else if (VOICE_API_BASE) {
+      try {
+        await fetch(`${VOICE_API_BASE}/voice/stop`, { method: 'POST' });
+      } catch (error) {
+        console.warn('Voice service stop warning', error);
+      }
     }
 
     this.active = false;
@@ -331,6 +309,41 @@ const voiceControl = {
     } else {
       this.start();
     }
+  },
+  // Listens with the browser itself (Chrome, Edge, Safari) and reads the maths out of the words.
+  _startBrowserVoice() {
+    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!Recognition) {
+      voiceUI.set('This browser has no speech input', 'error');
+      return;
+    }
+
+    const recognition = new Recognition();
+    recognition.lang = 'en-IN';
+    recognition.continuous = true;
+    let failed = '';
+
+    recognition.onstart = () => voiceUI.set('Listening… try "saat into aath"', 'listening');
+    recognition.onresult = (event) => {
+      const said = event.results[event.results.length - 1][0].transcript.trim();
+      const heard = understand(said);
+      voiceUI.set(heard.action === 'none' ? `Heard "${said}", no maths in it` : `Heard "${said}"`, 'listening');
+      if (heard.action !== 'none') handleVoiceResult(heard);
+    };
+    recognition.onerror = (event) => {
+      if (event.error !== 'no-speech' && event.error !== 'aborted') failed = event.error;
+    };
+    recognition.onend = () => {
+      if (this.recognition !== recognition) return;
+      if (!failed) return recognition.start(); // browsers stop after a pause; keep going
+      this.recognition = null;
+      this.active = false;
+      voiceUI.set(failed === 'not-allowed' ? 'Microphone permission is blocked' : `Voice stopped: ${failed}`, 'error');
+    };
+
+    this.recognition = recognition;
+    this.active = true;
+    recognition.start();
   },
   _openEventStream() {
     if (this.eventSource) {
@@ -408,8 +421,14 @@ const apiSettingsBtn = document.getElementById('apiSettings');
 if (apiSettingsBtn) {
   apiSettingsBtn.addEventListener('click', async () => {
     const current = VOICE_API_BASE || '';
-    const input = prompt('Enter Voice API Base URL (e.g., https://abc.trycloudflare.com):', current);
-    if (!input) return;
+    const input = prompt('Voice server URL. Leave it empty to use the browser microphone.', current);
+    if (input === null) return;
+    if (!input.trim()) {
+      await voiceControl.stop({ silent: false });
+      localStorage.removeItem('PROCALC_VOICE_API_BASE');
+      VOICE_API_BASE = '';
+      return;
+    }
     try {
       const u = new URL(input);
       const newBase = u.origin;
@@ -547,10 +566,6 @@ function calculate() {
   if (!currentExpression) return;
 
   try {
-<<<<<<< HEAD
-=======
-    console.log('🎬 Starting calculation with cinematic effects!');
->>>>>>> ec13129d4e584958e57dbba3715253f153457b0c
 
     // STEP 1: Add background calculation effect to display
     const displayEl = $('.display');
@@ -566,10 +581,6 @@ function calculate() {
     displayEl.classList.add('calculating-bg');
     expressionEl.classList.add('calculating');
 
-<<<<<<< HEAD
-=======
-    console.log('🌟 Background particle animation started');
->>>>>>> ec13129d4e584958e57dbba3715253f153457b0c
 
     // STEP 3: Auto-close parentheses and clean expression
     const openCount = (currentExpression.match(/\(/g) || []).length;
@@ -585,10 +596,6 @@ function calculate() {
     const result = safeEvaluate(expr);
     const formattedResult = formatNumber(result);
 
-<<<<<<< HEAD
-=======
-    console.log(`🧮 Calculation complete: ${expr} = ${result}`);
->>>>>>> ec13129d4e584958e57dbba3715253f153457b0c
 
     // STEP 5: Add to history
     addToHistory(currentExpression, result);
@@ -600,7 +607,6 @@ function calculate() {
 
     if (resultLength > 10) {
       animationType = 'typewriter'; // Long results get typewriter effect
-<<<<<<< HEAD
     } else if (resultValue > 1000000) {
       animationType = 'digit-cascade'; // Big numbers get cascade effect
       displayEl.classList.add('celebration'); // Add celebration background
@@ -608,19 +614,6 @@ function calculate() {
       animationType = 'bounce-in'; // Small integers get bounce
     } else {
       animationType = 'result-glow'; // Decimals and medium numbers get glow
-=======
-      console.log('📝 Using typewriter animation for long result');
-    } else if (resultValue > 1000000) {
-      animationType = 'digit-cascade'; // Big numbers get cascade effect
-      displayEl.classList.add('celebration'); // Add celebration background
-      console.log('🎊 Using digit cascade + celebration for big result');
-    } else if (resultValue === Math.floor(resultValue) && resultValue < 100) {
-      animationType = 'bounce-in'; // Small integers get bounce
-      console.log('🦘 Using bounce animation for small result');
-    } else {
-      animationType = 'result-glow'; // Decimals and medium numbers get glow
-      console.log('✨ Using glow animation for decimal result');
->>>>>>> ec13129d4e584958e57dbba3715253f153457b0c
     }
 
     // STEP 7: Apply result animation with delay for dramatic effect
@@ -635,18 +628,10 @@ function calculate() {
       // Add success pulse to entire display
       displayEl.classList.add('success-pulse');
 
-<<<<<<< HEAD
-=======
-      console.log(`🎭 Applied ${animationType} animation to result: ${formattedResult}`);
->>>>>>> ec13129d4e584958e57dbba3715253f153457b0c
 
       // STEP 8: Clean up animation classes after they complete
       setTimeout(() => {
         resultEl.classList.remove(animationType);
-<<<<<<< HEAD
-=======
-        console.log('🧹 Cleaned up result animation classes');
->>>>>>> ec13129d4e584958e57dbba3715253f153457b0c
       }, animationType === 'typewriter' ? 1000 : animationType === 'digit-cascade' ? 1500 : 1200);
 
       setTimeout(() => {
@@ -665,17 +650,9 @@ function calculate() {
           displayEl.classList.remove('celebration');
         }, 2000);
       }
-<<<<<<< HEAD
     }, 2000);
 
   } catch (error) {
-=======
-      console.log('🧹 Cleaned up background animation classes');
-    }, 2000);
-
-  } catch (error) {
-    console.log('❌ Calculation error, showing error animation');
->>>>>>> ec13129d4e584958e57dbba3715253f153457b0c
 
     // STEP 10: Error animation
     const resultEl = $('.result');
@@ -893,10 +870,6 @@ document.addEventListener('DOMContentLoaded', () => {
       if (val !== undefined) {
         // Number buttons get thunder effect
         if (/^\d$/.test(val)) {
-<<<<<<< HEAD
-=======
-          console.log(`🌩️ Thunder effect triggered for number: ${val}`);
->>>>>>> ec13129d4e584958e57dbba3715253f153457b0c
           btn.classList.add('thunder-effect');
 
           // Remove effect class after animation completes
@@ -906,10 +879,6 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         // Operator buttons get fire effect
         else if (['+', '-', '*', '/', '%'].includes(val)) {
-<<<<<<< HEAD
-=======
-          console.log(`🔥 Fire effect triggered for operator: ${val}`);
->>>>>>> ec13129d4e584958e57dbba3715253f153457b0c
           btn.classList.add('fire-effect');
 
           // Remove effect class after animation completes
@@ -919,10 +888,6 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         // Decimal and parentheses get ripple effect
         else if (val === '.' || val === '(' || val === ')') {
-<<<<<<< HEAD
-=======
-          console.log(`💧 Ripple effect triggered for: ${val}`);
->>>>>>> ec13129d4e584958e57dbba3715253f153457b0c
           btn.classList.add('ripple');
 
           setTimeout(() => {
@@ -934,10 +899,6 @@ document.addEventListener('DOMContentLoaded', () => {
       // Action buttons get special effects
       if (action !== undefined) {
         if (action === 'EQUALS') {
-<<<<<<< HEAD
-=======
-          console.log('🎉 Equals explosion effect triggered!');
->>>>>>> ec13129d4e584958e57dbba3715253f153457b0c
           btn.classList.add('equals-effect');
 
           setTimeout(() => {
@@ -946,10 +907,6 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         // Function buttons (SQRT, RECIP, etc.) get purple glow
         else if (['SQRT', 'RECIP', 'PERCENT'].includes(action)) {
-<<<<<<< HEAD
-=======
-          console.log(`✨ Special function effect triggered for: ${action}`);
->>>>>>> ec13129d4e584958e57dbba3715253f153457b0c
           btn.classList.add('special-effect');
 
           setTimeout(() => {
@@ -958,10 +915,6 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         // Clear buttons get ripple
         else if (['C', 'CE', 'BACK'].includes(action)) {
-<<<<<<< HEAD
-=======
-          console.log(`🧹 Clear effect triggered for: ${action}`);
->>>>>>> ec13129d4e584958e57dbba3715253f153457b0c
           btn.classList.add('ripple');
 
           setTimeout(() => {
@@ -970,10 +923,6 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         // Memory buttons get special glow
         else if (['MC', 'MR', 'M+', 'M-'].includes(action)) {
-<<<<<<< HEAD
-=======
-          console.log(`💾 Memory effect triggered for: ${action}`);
->>>>>>> ec13129d4e584958e57dbba3715253f153457b0c
           btn.classList.add('special-effect');
 
           setTimeout(() => {
@@ -992,7 +941,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Keyboard support with visual effects
   document.addEventListener('keydown', (e) => {
-    if (e.repeat) return;
+    if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.target.closest('input')) return;
+    // Without this, Enter would also press whichever key was clicked last.
+    if (e.key === 'Enter' || e.key === '/') e.preventDefault();
 
     const key = e.key;
     let targetButton = null;
@@ -1000,10 +951,6 @@ document.addEventListener('DOMContentLoaded', () => {
     // Find the corresponding button element for visual effects
     if (/^\d$/.test(key)) {
       targetButton = $(`.btn[data-value="${key}"]`);
-<<<<<<< HEAD
-=======
-      console.log(`🌩️ Keyboard thunder effect for number: ${key}`);
->>>>>>> ec13129d4e584958e57dbba3715253f153457b0c
       if (targetButton) {
         targetButton.classList.add('thunder-effect');
         setTimeout(() => targetButton.classList.remove('thunder-effect'), 600);
@@ -1011,10 +958,6 @@ document.addEventListener('DOMContentLoaded', () => {
       handleInput({ val: key });
     } else if (['+', '-', '*', '/'].includes(key)) {
       targetButton = $(`.btn[data-value="${key}"]`);
-<<<<<<< HEAD
-=======
-      console.log(`🔥 Keyboard fire effect for operator: ${key}`);
->>>>>>> ec13129d4e584958e57dbba3715253f153457b0c
       if (targetButton) {
         targetButton.classList.add('fire-effect');
         setTimeout(() => targetButton.classList.remove('fire-effect'), 800);
@@ -1022,10 +965,6 @@ document.addEventListener('DOMContentLoaded', () => {
       handleInput({ val: key });
     } else if (key === '.') {
       targetButton = $(`.btn[data-value="."]`);
-<<<<<<< HEAD
-=======
-      console.log('💧 Keyboard ripple effect for decimal');
->>>>>>> ec13129d4e584958e57dbba3715253f153457b0c
       if (targetButton) {
         targetButton.classList.add('ripple');
         setTimeout(() => targetButton.classList.remove('ripple'), 600);
@@ -1033,10 +972,6 @@ document.addEventListener('DOMContentLoaded', () => {
       handleInput({ val: key });
     } else if (key === '(' || key === ')') {
       targetButton = $(`.btn[data-action="${key === '(' ? 'OPEN' : 'CLOSE'}"]`);
-<<<<<<< HEAD
-=======
-      console.log(`💧 Keyboard ripple effect for parenthesis: ${key}`);
->>>>>>> ec13129d4e584958e57dbba3715253f153457b0c
       if (targetButton) {
         targetButton.classList.add('ripple');
         setTimeout(() => targetButton.classList.remove('ripple'), 600);
@@ -1044,10 +979,6 @@ document.addEventListener('DOMContentLoaded', () => {
       handleInput({ val: key });
     } else if (key === 'Enter' || key === '=') {
       targetButton = $(`.btn[data-action="EQUALS"]`);
-<<<<<<< HEAD
-=======
-      console.log('🎉 Keyboard equals explosion effect!');
->>>>>>> ec13129d4e584958e57dbba3715253f153457b0c
       if (targetButton) {
         targetButton.classList.add('equals-effect');
         setTimeout(() => targetButton.classList.remove('equals-effect'), 1000);
@@ -1055,10 +986,6 @@ document.addEventListener('DOMContentLoaded', () => {
       handleInput({ action: 'EQUALS' });
     } else if (key === 'Escape') {
       targetButton = $(`.btn[data-action="C"]`);
-<<<<<<< HEAD
-=======
-      console.log('🧹 Keyboard clear effect');
->>>>>>> ec13129d4e584958e57dbba3715253f153457b0c
       if (targetButton) {
         targetButton.classList.add('ripple');
         setTimeout(() => targetButton.classList.remove('ripple'), 600);
@@ -1066,10 +993,6 @@ document.addEventListener('DOMContentLoaded', () => {
       handleInput({ action: 'C' });
     } else if (key === 'Backspace') {
       targetButton = $(`.btn[data-action="BACK"]`);
-<<<<<<< HEAD
-=======
-      console.log('🧹 Keyboard backspace effect');
->>>>>>> ec13129d4e584958e57dbba3715253f153457b0c
       if (targetButton) {
         targetButton.classList.add('ripple');
         setTimeout(() => targetButton.classList.remove('ripple'), 600);
@@ -1077,10 +1000,6 @@ document.addEventListener('DOMContentLoaded', () => {
       handleInput({ action: 'BACK' });
     } else if (key === '%') {
       targetButton = $(`.btn[data-action="PERCENT"]`);
-<<<<<<< HEAD
-=======
-      console.log('✨ Keyboard percent effect');
->>>>>>> ec13129d4e584958e57dbba3715253f153457b0c
       if (targetButton) {
         targetButton.classList.add('special-effect');
         setTimeout(() => targetButton.classList.remove('special-effect'), 700);
@@ -1116,14 +1035,6 @@ document.addEventListener('DOMContentLoaded', () => {
     if (historyEl) {
       historyEl.hidden = !historyEl.hidden;
     }
-
-    console.log(`🎨 Theme changed to ${next} with background effect`);
-    document.body.style.transition = 'all 0.5s ease';
-
-    // Brief theme transition effect
-    setTimeout(() => {
-      document.body.style.transition = '';
-    }, 500);
   });
 
   // History search
@@ -1221,9 +1132,6 @@ function triggerCalculationBackground() {
   }, 1000);
 }
 
-// Add background effects to existing calculate function
-// FIND your existing calculate() function and ADD this line after "console.log('🧮 Calculation complete...')"
-// ADD: triggerCalculationBackground();
 
 // ================ R​ANDOM PARTICLE SPAWNER ================
 
@@ -1315,4 +1223,8 @@ document.addEventListener('DOMContentLoaded', () => {
 if ("ontouchstart" in document.documentElement) {
   const cursor = document.getElementById('custom-cursor');
   if (cursor) cursor.style.display = 'none';
+}
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js').catch((error) => console.warn('Offline mode unavailable', error));
 }
